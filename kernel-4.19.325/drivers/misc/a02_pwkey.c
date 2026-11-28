@@ -16,6 +16,22 @@ static void __iomem *pw;
 static struct delayed_work dw;
 static struct input_dev *in;
 static int last_pwr = 1, last_home = 1;
+#define DEB_N	3
+static int cnt_pwr, cnt_home;
+
+static int deb(int raw, int *last, int *cnt, const char *nm)
+{
+	if (raw == *last) {
+		if (*cnt)
+			pr_info("a02_pwkey: glitch %s dibuang (%d sampel)\n", nm, *cnt);
+		*cnt = 0;
+		return 0;
+	}
+	if (++*cnt < DEB_N)
+		return 0;
+	*cnt = 0;
+	return 1;
+}
 
 static int rd(u32 adr, u32 *val)
 {
@@ -50,13 +66,13 @@ static void poll(struct work_struct *w)
 	if (!rd(TOPSTATUS, &v)) {
 		int pwr = (v >> 1) & 1, home = (v >> 3) & 1;
 
-		if (pwr != last_pwr) {
+		if (deb(pwr, &last_pwr, &cnt_pwr, "power")) {
 			pr_info("a02_pwkey: power %s\n", pwr ? "up" : "down");
 			input_report_key(in, KEY_POWER, !pwr);
 			input_sync(in);
 			last_pwr = pwr;
 		}
-		if (home != last_home) {
+		if (deb(home, &last_home, &cnt_home, "voldown")) {
 			pr_info("a02_pwkey: voldown %s\n", home ? "up" : "down");
 			input_report_key(in, KEY_VOLUMEDOWN, !home);
 			input_sync(in);
