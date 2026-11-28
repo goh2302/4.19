@@ -14,7 +14,14 @@
 #include <linux/regulator/consumer.h>
 #include <linux/usb/usb_phy_generic.h>
 
+#include <linux/workqueue.h>
+
 #include "musb_core.h"
+
+#if IS_ENABLED(CONFIG_MUIC_NOTIFIER)
+#include <linux/muic/common/muic.h>
+#include <linux/muic/common/muic_notifier.h>
+#endif
 
 #define MTK_L1INTS	0xa0
 #define MTK_L1INTM	0xa4
@@ -32,6 +39,12 @@ struct mtk_glue {
 	void __iomem *phy;	/* base PHY + 0x800 */
 	struct clk *clks[3];
 	struct regulator *vusb33;
+#if IS_ENABLED(CONFIG_MUIC_NOTIFIER)
+	struct notifier_block muic_nb;
+	struct delayed_work muic_work;
+	int muic_on;
+	bool muic_reg;
+#endif
 };
 
 static inline u32 prd(struct mtk_glue *g, u32 off)
@@ -130,8 +143,13 @@ static irqreturn_t mtk_musb_interrupt(int irq, void *__hci)
 		musb_writew(musb->mregs, MUSB_INTRTX, musb->int_tx);
 		musb->int_rx = musb_readw(musb->mregs, MUSB_INTRRX);
 		musb_writew(musb->mregs, MUSB_INTRRX, musb->int_rx);
-		if (musb->int_usb || musb->int_tx || musb->int_rx)
+		if (musb->int_usb || musb->int_tx || musb->int_rx) {
+			if (musb->int_usb)
+				dev_info_ratelimited(musb->controller->parent,
+					"irq usb=%02x tx=%04x rx=%04x\n",
+					musb->int_usb, musb->int_tx, musb->int_rx);
 			ret = musb_interrupt(musb);
+		}
 		else
 			ret = IRQ_HANDLED;
 	}
@@ -208,6 +226,92 @@ static const struct musb_platform_ops mtk_musb_ops = {
 	.enable		= mtk_musb_enable,
 	.disable	= mtk_musb_disable,
 };
+
+#if IS_ENABLED(CONFIG_MUIC_NOTIFIER)
+/*
+ * Hook MUIC -> MUSB (pengganti mt_usb_connect/disconnect vendor).
+ * attach: pullup off, init ulang PHY, pullup on (host lihat connect baru).
+ * detach: pullup off.
+ */
+static void mtk_muic_work(struct work_struct *w)
+{
+	struct mtk_glue *g = container_of(to_delayed_work(w),
+					  struct mtk_glue, muic_work);
+	struct musb *musb = g->musb ? dev_get_drvdata(&g->musb->dev) : NULL;
+	unsigned long flags;
+	int on = READ_ONCE(g->muic_on);
+	u8 pw;
+
+	if (!musb) {
+		dev_warn(g->dev, "muic_work: musb belum ada\n");
+		return;
+	}
+
+	dev_info(g->dev, "muic_work on=%d softconn=%d pow=%02x devctl=%02x l1m=%08x\n",
+		 on, musb->softconnect, musb_readb(musb->mregs, MUSB_POWER),
+		 musb_readb(musb->mregs, MUSB_DEVCTL),
+		 readl(musb->mregs + MTK_L1INTM));
+
+	spin_lock_irqsave(&musb->lock, flags);
+	pw = musb_readb(musb->mregs, MUSB_POWER);
+	musb_writeb(musb->mregs, MUSB_POWER, pw & ~MUSB_POWER_SOFTCONN);
+	spin_unlock_irqrestore(&musb->lock, flags);
+
+	if (!on)
+		return;
+
+	msleep(50);
+	mtk_phy_device_init(g);
+	msleep(50);
+
+	spin_lock_irqsave(&musb->lock, flags);
+	writel(L1_TX | L1_RX | L1_USBCOM, musb->mregs + MTK_L1INTM);
+	if (musb->softconnect) {
+		pw = musb_readb(musb->mregs, MUSB_POWER);
+		musb_writeb(musb->mregs, MUSB_POWER, pw | MUSB_POWER_SOFTCONN);
+	}
+	spin_unlock_irqrestore(&musb->lock, flags);
+
+	dev_info(g->dev, "muic_work selesai: pow=%02x devctl=%02x 0x6c=%08x\n",
+		 musb_readb(musb->mregs, MUSB_POWER),
+		 musb_readb(musb->mregs, MUSB_DEVCTL), prd(g, 0x6c));
+}
+
+static int mtk_muic_cb(struct notifier_block *nb, unsigned long action,
+		       void *data)
+{
+	struct mtk_glue *g = container_of(nb, struct mtk_glue, muic_nb);
+#if IS_ENABLED(CONFIG_PDIC_NOTIFIER)
+	PD_NOTI_ATTACH_TYPEDEF *p_noti = (PD_NOTI_ATTACH_TYPEDEF *)data;
+	muic_attached_dev_t dev = p_noti->cable_type;
+#else
+	muic_attached_dev_t dev = *(muic_attached_dev_t *)data;
+#endif
+
+	dev_info(g->dev, "muic cb action=%lu dev=%d\n", action, (int)dev);
+
+	switch (dev) {
+	case ATTACHED_DEV_USB_MUIC:
+	case ATTACHED_DEV_CDP_MUIC:
+	case ATTACHED_DEV_UNOFFICIAL_ID_USB_MUIC:
+	case ATTACHED_DEV_UNOFFICIAL_ID_CDP_MUIC:
+	case ATTACHED_DEV_JIG_USB_OFF_MUIC:
+	case ATTACHED_DEV_JIG_USB_ON_MUIC:
+		if (action == MUIC_NOTIFY_CMD_ATTACH)
+			WRITE_ONCE(g->muic_on, 1);
+		else if (action == MUIC_NOTIFY_CMD_DETACH)
+			WRITE_ONCE(g->muic_on, 0);
+		else
+			return NOTIFY_DONE;
+		mod_delayed_work(system_wq, &g->muic_work,
+				 msecs_to_jiffies(100));
+		break;
+	default:
+		break;
+	}
+	return NOTIFY_DONE;
+}
+#endif
 
 static int mtk_probe(struct platform_device *pdev)
 {
@@ -295,6 +399,16 @@ static int mtk_probe(struct platform_device *pdev)
 		return ret;
 	}
 	dev_info(dev, "musb-hdrc terdaftar (irq %d)\n", irq);
+#if IS_ENABLED(CONFIG_MUIC_NOTIFIER)
+	INIT_DELAYED_WORK(&g->muic_work, mtk_muic_work);
+	ret = muic_notifier_register(&g->muic_nb, mtk_muic_cb,
+				     MUIC_NOTIFY_DEV_USB);
+	if (ret)
+		dev_warn(dev, "muic_notifier_register gagal %d\n", ret);
+	else
+		g->muic_reg = true;
+	dev_info(dev, "hook MUIC terdaftar (ret %d)\n", ret);
+#endif
 	return 0;
 }
 
@@ -302,6 +416,12 @@ static int mtk_remove(struct platform_device *pdev)
 {
 	struct mtk_glue *g = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_MUIC_NOTIFIER)
+	if (g->muic_reg) {
+		muic_notifier_unregister(&g->muic_nb);
+		cancel_delayed_work_sync(&g->muic_work);
+	}
+#endif
 	platform_device_unregister(g->musb);
 	return 0;
 }
