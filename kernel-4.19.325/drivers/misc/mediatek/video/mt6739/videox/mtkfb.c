@@ -181,8 +181,16 @@ static int mtkfb_pan_display_impl(struct fb_var_screeninfo *var,
 
 static void a02_rows(const char *tag, void __iomem *v, unsigned int pitch);
 
+static int a02_kms = 400;
+
+static int a02_off;
+
 static int a02_kick_thread(void *d)
 {
+	if (a02_off) {
+		pr_info("[a02] off: tanpa early zero+pan dan kick\n");
+		return 0;
+	}
 	/* a02 br42: zero fb + DC langsung, log pan ret + isi DC sebelum/sesudah */
 	if (mtkfb_fbi) {
 		unsigned long pa = DISP_REG_GET(DISPSYS_RDMA0_BASE + 0xf00);
@@ -209,7 +217,7 @@ static int a02_kick_thread(void *d)
 		}
 		pr_info("[a02] early zero+pan+dc done\n");
 	}
-	msleep(400);
+	msleep(a02_kms);
 	a02_lcm_kick();
 	return 0;
 }
@@ -2971,6 +2979,21 @@ static int __init a02_zdc_setup(char *str)
 	return 1;
 }
 __setup("a02_zdc=", a02_zdc_setup);
+
+static int __init a02_off_setup(char *str)
+{
+	a02_off = 1;
+	return 1;
+}
+__setup("a02_off", a02_off_setup);
+
+static int __init a02_kms_setup(char *str)
+{
+	if (kstrtoint(str, 10, &a02_kms) || a02_kms < 0)
+		a02_kms = 400;
+	return 1;
+}
+__setup("a02_kms=", a02_kms_setup);
 
 static void a02_rows(const char *tag, void __iomem *v, unsigned int pitch)
 {

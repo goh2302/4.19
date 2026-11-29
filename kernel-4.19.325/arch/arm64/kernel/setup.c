@@ -295,7 +295,7 @@ static void __init a02_fb_band(unsigned int slot)
     unsigned long off = (unsigned long)slot * 16 * 2944;
     unsigned int b, r, x;
 
-    if (slot > 30)
+    if (1 || slot > 30)
         return;
     for (b = 0; b < 2; b++) {
         void __iomem *p = early_ioremap(0x75c50000UL + b * 4710400UL + off, 16 * 2944);
