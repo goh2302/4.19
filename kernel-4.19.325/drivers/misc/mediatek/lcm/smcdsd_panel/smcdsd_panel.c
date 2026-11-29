@@ -208,6 +208,7 @@ static bool smcdsd_get_mask_state(void)
 	return call_drv_ops(plcd, get_mask);
 }
 
+bool a02_panel_ready(void) { struct mipi_dsi_lcd_common *c = get_lcd_common(0); return c && c->drv && c->drv->pdev && platform_get_drvdata(c->drv->pdev); }
 static bool smcdsd_path_lock(bool locking)
 {
 	struct mipi_dsi_lcd_common *plcd = get_lcd_common(0);

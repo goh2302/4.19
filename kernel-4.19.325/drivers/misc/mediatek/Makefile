@@ -38,3 +38,5 @@ obj-$(CONFIG_MTK_CCCI_DEVICES) += ccci_util/
 obj-$(CONFIG_MTK_NET_CCMNI) += ccmni/
 obj-$(CONFIG_MTK_ECCCI_DRIVER) += eccci/
 obj-$(CONFIG_MTK_ECCCI_C2K) += c2k_usb/
+
+obj-$(CONFIG_MTK_ACCDET) += accdet/

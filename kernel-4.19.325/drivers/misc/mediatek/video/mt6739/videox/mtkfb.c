@@ -181,6 +181,7 @@ static int mtkfb_pan_display_impl(struct fb_var_screeninfo *var,
 
 static void a02_rows(const char *tag, void __iomem *v, unsigned int pitch);
 
+extern bool a02_panel_ready(void);
 static int a02_kms = 400;
 
 static int a02_off;
@@ -217,6 +218,7 @@ static int a02_kick_thread(void *d)
 		}
 		pr_info("[a02] early zero+pan+dc done\n");
 	}
+	{ int w; for (w = 0; w < 200 && a02_panel_ready() == 0; w++) msleep(50); }
 	msleep(a02_kms);
 	a02_lcm_kick();
 	return 0;

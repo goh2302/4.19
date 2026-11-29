@@ -2453,10 +2453,10 @@ int mt_accdet_probe(struct platform_device *dev)
 	/* the third argument may include TIMER_* flags */
 
 	/* wake lock */
-	accdet_irq_lock = wakeup_source_register(NULL, "accdet_irq_lock");
+	accdet_irq_lock = wakeup_source_register("accdet_irq_lock");
 	if (!accdet_irq_lock)
 		return -ENOMEM;
-	accdet_timer_lock = wakeup_source_register(NULL, "accdet_timer_lock");
+	accdet_timer_lock = wakeup_source_register("accdet_timer_lock");
 	if (!accdet_timer_lock)
 		return -ENOMEM;
 

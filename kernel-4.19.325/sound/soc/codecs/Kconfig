@@ -384,6 +384,10 @@ config SND_SOC_ADAV803
 config SND_SOC_ADS117X
 	tristate
 
+config SND_SOC_AW8896
+	tristate "awinic aw8896 Smart PA"
+	depends on I2C
+
 config SND_SOC_AK4104
 	tristate "AKM AK4104 CODEC"
 	depends on SPI_MASTER

@@ -23,3 +23,6 @@ obj-$(CONFIG_MTK_PMIC_CHIP_MT6359) += mt6359/
 obj-$(CONFIG_MTK_PMIC_CHIP_MT6359P) += mt6359/
 obj-$(CONFIG_MTK_PMIC_CHIP_MT6390) += mt6357/
 obj-$(CONFIG_MACH_MT8167) += mt8167/
+
+subdir-ccflags-y += -Wno-error
+ccflags-y += -Wno-error

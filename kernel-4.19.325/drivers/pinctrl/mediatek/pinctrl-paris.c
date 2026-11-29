@@ -757,10 +757,14 @@ static int mtk_gpio_get_direction(struct gpio_chip *chip, unsigned int gpio)
 	const struct mtk_pin_desc *desc;
 	int value, err;
 
-	if (gpio > hw->soc->npins)
+	if (gpio >= hw->soc->npins)
 		return -EINVAL;
 
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[gpio];
+
+	/* a02_virt_dir: pin virtual (EINT-only, mis. PMIC irq 182) tanpa register DIR = selalu input */
+	if (desc->funcs && !desc->funcs[desc->eint.eint_m].name)
+		return 1;
 
 	err = mtk_hw_get_value(hw, desc, PINCTRL_PIN_REG_DIR, &value);
 	if (err)
