@@ -196,16 +196,11 @@ static int a02_kick_thread(void *d)
 		}
 		a02_rows("fb0", (void __iomem *)mtkfb_fbi->screen_base,
 			 mtkfb_fbi->fix.line_length);
-		/* a02 br43: penanda putih 300 ms (tes: garis warna sebelum/sesudah kernel) */
-		memset_io(mtkfb_fbi->screen_base, 0xff,
-			  (size_t)500 * mtkfb_fbi->fix.line_length);
-		pr = mtkfb_pan_display_impl(&mtkfb_fbi->var, mtkfb_fbi);
-		pr_info("[a02] early pan ret=%d\n", pr);
-		msleep(300);
+		/* a02 br45: marker putih dibuang, zero 500 baris + pan */
 		memset_io(mtkfb_fbi->screen_base, 0,
 			  (size_t)500 * mtkfb_fbi->fix.line_length);
 		pr = mtkfb_pan_display_impl(&mtkfb_fbi->var, mtkfb_fbi);
-		pr_info("[a02] marker putih selesai ret=%d\n", pr);
+		pr_info("[a02] early pan ret=%d\n", pr);
 		if (dc) {
 			memset(dc, 0, 2944UL * 500);
 			__flush_dcache_area(dc, 2944UL * 1600);
@@ -3084,6 +3079,12 @@ static int a02_watch(void *d)
 				memset_io(mtkfb_fbi->screen_base, 0,
 					  (size_t)500 * mtkfb_fbi->fix.line_length);
 			pr_info("[a02] w0 zeroed 500 rows dc+fb\n");
+			/* a02 br45: panel command-mode: zero memori saja tidak refresh, trigger pan */
+			if (mtkfb_fbi && (i < 3 || i == 19)) {
+				int pr2 = mtkfb_pan_display_impl(&mtkfb_fbi->var, mtkfb_fbi);
+
+				pr_info("[a02] w%d pan ret=%d\n", i, pr2);
+			}
 		}
 		msleep(1000);
 	}
