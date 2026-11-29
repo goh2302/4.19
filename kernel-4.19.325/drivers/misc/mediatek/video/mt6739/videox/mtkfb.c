@@ -175,6 +175,49 @@ static int _parse_tag_videolfb(void);
 #endif
 static void mtkfb_late_resume(void);
 static void mtkfb_early_suspend(void);
+static int a02_lcm_kick(void);
+static int mtkfb_pan_display_impl(struct fb_var_screeninfo *var,
+				  struct fb_info *info);
+
+static void a02_rows(const char *tag, void __iomem *v, unsigned int pitch);
+
+static int a02_kick_thread(void *d)
+{
+	/* a02 br42: zero fb + DC langsung, log pan ret + isi DC sebelum/sesudah */
+	if (mtkfb_fbi) {
+		unsigned long pa = DISP_REG_GET(DISPSYS_RDMA0_BASE + 0xf00);
+		void *dc = pa ? memremap(pa, 2944UL * 1600, MEMREMAP_WB) : NULL;
+		int pr;
+
+		pr_info("[a02] early pa=0x%lx dc=%d\n", pa, dc ? 1 : 0);
+		if (dc) {
+			__flush_dcache_area(dc, 2944UL * 1600);
+			a02_rows("dc0", (void __iomem *)dc, 2944);
+		}
+		a02_rows("fb0", (void __iomem *)mtkfb_fbi->screen_base,
+			 mtkfb_fbi->fix.line_length);
+		/* a02 br43: penanda putih 300 ms (tes: garis warna sebelum/sesudah kernel) */
+		memset_io(mtkfb_fbi->screen_base, 0xff,
+			  (size_t)500 * mtkfb_fbi->fix.line_length);
+		pr = mtkfb_pan_display_impl(&mtkfb_fbi->var, mtkfb_fbi);
+		pr_info("[a02] early pan ret=%d\n", pr);
+		msleep(300);
+		memset_io(mtkfb_fbi->screen_base, 0,
+			  (size_t)500 * mtkfb_fbi->fix.line_length);
+		pr = mtkfb_pan_display_impl(&mtkfb_fbi->var, mtkfb_fbi);
+		pr_info("[a02] marker putih selesai ret=%d\n", pr);
+		if (dc) {
+			memset(dc, 0, 2944UL * 500);
+			__flush_dcache_area(dc, 2944UL * 1600);
+			a02_rows("dc1", (void __iomem *)dc, 2944);
+			memunmap(dc);
+		}
+		pr_info("[a02] early zero+pan+dc done\n");
+	}
+	msleep(400);
+	a02_lcm_kick();
+	return 0;
+}
 
 void mtkfb_log_enable(int enable)
 {
@@ -2542,6 +2585,8 @@ static int mtkfb_probe(struct platform_device *pdev)
 
 	fbdev->state = MTKFB_ACTIVE;
 
+	kthread_run(a02_kick_thread, NULL, "a02kick");
+
 	MSG_FUNC_LEAVE();
 	return 0;
 
@@ -3030,7 +3075,7 @@ static int a02_watch(void *d)
 		if (mtkfb_fbi)
 			a02_mag("fb", i, (void __iomem *)mtkfb_fbi->screen_base,
 				mtkfb_fbi->fix.line_length);
-		if (i == 0) {
+		if (i < 20) {
 			if (dc) {
 				memset(dc, 0, 2944UL * 500);
 				__flush_dcache_area(dc, 2944UL * 1600);
@@ -3094,8 +3139,13 @@ static void a02_poll(unsigned long pa, int ms)
 	pr_info("[a02] poll end\n");
 }
 
-static int __init a02_lcm_kick(void)
+static int a02_kicked;
+
+static int a02_lcm_kick(void)
 {
+	if (a02_kicked)
+		return 0;
+	a02_kicked = 1;
 	pr_info("[a02] lcm kick begin nokick=%d gray=%d\n", a02_nokick, a02_gray);
 	if (!a02_nokick) {
 #if defined(CONFIG_SMCDSD_PANEL)
@@ -3106,7 +3156,7 @@ static int __init a02_lcm_kick(void)
 #if defined(CONFIG_SMCDSD_PANEL)
 		smcdsd_simple_notifier_call_chain(FB_EVENT_BLANK, FB_BLANK_POWERDOWN);
 #endif
-		msleep(500);
+		msleep(50); /* a02 br38 */
 	}
 #if defined(CONFIG_SMCDSD_PANEL)
 	smcdsd_simple_notifier_call_chain(FB_EARLY_EVENT_BLANK, FB_BLANK_UNBLANK);
