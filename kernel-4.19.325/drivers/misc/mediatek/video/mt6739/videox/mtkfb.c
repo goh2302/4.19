@@ -2892,14 +2892,63 @@ MODULE_DESCRIPTION("MEDIATEK framebuffer driver");
 MODULE_AUTHOR("Xuecheng Zhang <Xuecheng.Zhang@mediatek.com>");
 MODULE_LICENSE("GPL");
 
+static int a02_nokick;
+static int a02_gray;
+static int __init a02_nokick_setup(char *str)
+{
+	a02_nokick = 1;
+	return 1;
+}
+__setup("a02_nokick", a02_nokick_setup);
+static int __init a02_gray_setup(char *str)
+{
+	a02_gray = 1;
+	return 1;
+}
+__setup("a02_gray", a02_gray_setup);
+static int a02_pan;
+static int __init a02_pan_setup(char *str)
+{
+	a02_pan = 1;
+	return 1;
+}
+__setup("a02_pan", a02_pan_setup);
+
 static int __init a02_lcm_kick(void)
 {
-	pr_info("[a02] lcm kick begin\n");
-	primary_display_set_power_mode(FB_SUSPEND);
-	mtkfb_early_suspend();
-	msleep(500);
-	primary_display_set_power_mode(FB_RESUME);
-	mtkfb_late_resume();
+	pr_info("[a02] lcm kick begin nokick=%d gray=%d\n", a02_nokick, a02_gray);
+	if (!a02_nokick) {
+#if defined(CONFIG_SMCDSD_PANEL)
+		smcdsd_simple_notifier_call_chain(FB_EARLY_EVENT_BLANK, FB_BLANK_POWERDOWN);
+#endif
+		primary_display_set_power_mode(FB_SUSPEND);
+		mtkfb_early_suspend();
+#if defined(CONFIG_SMCDSD_PANEL)
+		smcdsd_simple_notifier_call_chain(FB_EVENT_BLANK, FB_BLANK_POWERDOWN);
+#endif
+		msleep(500);
+	}
+#if defined(CONFIG_SMCDSD_PANEL)
+	smcdsd_simple_notifier_call_chain(FB_EARLY_EVENT_BLANK, FB_BLANK_UNBLANK);
+#endif
+	if (!a02_nokick) {
+		primary_display_set_power_mode(FB_RESUME);
+		mtkfb_late_resume();
+	}
+#if defined(CONFIG_SMCDSD_PANEL)
+	smcdsd_simple_notifier_call_chain(FB_EVENT_BLANK, FB_BLANK_UNBLANK);
+#endif
+	if (a02_gray && mtkfb_fbi) {
+		struct fb_info *fi = mtkfb_fbi;
+
+		memset_io(fi->screen_base, 0x80, fi->var.yres * fi->fix.line_length);
+		pr_info("[a02] gray fill done\n");
+	}
+	if (a02_pan && mtkfb_fbi) {
+		int pr = mtkfb_pan_display_impl(&mtkfb_fbi->var, mtkfb_fbi);
+
+		pr_info("[a02] pan display ret=%d\n", pr);
+	}
 	pr_info("[a02] lcm kick end\n");
 	return 0;
 }
