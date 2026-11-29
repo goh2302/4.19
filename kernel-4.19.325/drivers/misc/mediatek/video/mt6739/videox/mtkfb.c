@@ -2944,6 +2944,156 @@ static void a02_rows(const char *tag, void __iomem *v, unsigned int pitch)
 	}
 }
 
+static void a02_scan(const char *tag, void __iomem *v, unsigned int pitch)
+{
+	unsigned int y, x, st = 0, fx = 0, fxx;
+	int in = 0, nb;
+	u32 fv = 0, p;
+
+	for (y = 0; y <= 1600; y++) {
+		nb = 0;
+		fxx = 0;
+		p = 0;
+		if (y < 1600) {
+			void __iomem *r = v + (size_t)y * pitch;
+
+			for (x = 0; x < 720; x++) {
+				p = readl(r + x * 4);
+				if (p & 0xffffff) {
+					nb = 1;
+					fxx = x;
+					break;
+				}
+			}
+		}
+		if (nb && !in) {
+			in = 1;
+			st = y;
+			fv = p;
+			fx = fxx;
+		} else if (!nb && in) {
+			in = 0;
+			pr_info("[a02] scan %s rows %u-%u firstx=%u v=%08x\n", tag, st, y - 1, fx, fv);
+		}
+	}
+	pr_info("[a02] scan %s done\n", tag);
+}
+
+static void a02_mag(const char *tag, int sec, void __iomem *v, unsigned int pitch)
+{
+	unsigned int y, k, st = 0;
+	int in = 0, n = 0;
+	u32 fv = 0, p;
+	static const unsigned int xs[3] = { 0, 360, 719 };
+
+	for (y = 0; y <= 1600; y++) {
+		int m = 0;
+
+		if (y < 1600) {
+			void __iomem *r = v + (size_t)y * pitch;
+
+			for (k = 0; k < 3; k++) {
+				p = readl(r + xs[k] * 4);
+				if (((p >> 16) & 0xff) > 0x90 && (p & 0xff) > 0x90 &&
+				    ((p >> 8) & 0xff) < 0x60) {
+					m = 1;
+					fv = p;
+					break;
+				}
+			}
+		}
+		if (m && !in) {
+			in = 1;
+			st = y;
+		} else if (!m && in) {
+			in = 0;
+			n++;
+			pr_info("[a02] w%d %s mag rows %u-%u v=%08x\n", sec, tag, st, y - 1, fv);
+		}
+	}
+	if (!n)
+		pr_info("[a02] w%d %s none\n", sec, tag);
+}
+
+static int a02_watch(void *d)
+{
+	int i;
+	unsigned long pa = DISP_REG_GET(DISPSYS_RDMA0_BASE + 0xf00);
+	void *dc = pa ? memremap(pa, 2944UL * 1600, MEMREMAP_WB) : NULL;
+
+	pr_info("[a02] watch start pa=0x%lx\n", pa);
+	for (i = 0; i < 70; i++) {
+		if (dc) {
+			__flush_dcache_area(dc, 2944UL * 1600);
+			a02_mag("dc", i, (void __iomem *)dc, 2944);
+		}
+		if (mtkfb_fbi)
+			a02_mag("fb", i, (void __iomem *)mtkfb_fbi->screen_base,
+				mtkfb_fbi->fix.line_length);
+		if (i == 0) {
+			if (dc) {
+				memset(dc, 0, 2944UL * 500);
+				__flush_dcache_area(dc, 2944UL * 1600);
+			}
+			if (mtkfb_fbi)
+				memset_io(mtkfb_fbi->screen_base, 0,
+					  (size_t)500 * mtkfb_fbi->fix.line_length);
+			pr_info("[a02] w0 zeroed 500 rows dc+fb\n");
+		}
+		msleep(1000);
+	}
+	if (dc)
+		memunmap(dc);
+	pr_info("[a02] watch end\n");
+	return 0;
+}
+
+static int a02_magfirst(void __iomem *v, unsigned int pitch)
+{
+	unsigned int y, k;
+	static const unsigned int xs[3] = { 0, 360, 719 };
+
+	for (y = 0; y < 1600; y += 4) {
+		void __iomem *r = v + (size_t)y * pitch;
+
+		for (k = 0; k < 3; k++) {
+			u32 p = readl(r + xs[k] * 4);
+
+			if (((p >> 16) & 0xff) > 0x90 && (p & 0xff) > 0x90 &&
+			    ((p >> 8) & 0xff) < 0x60)
+				return (int)y;
+		}
+	}
+	return -1;
+}
+
+static void a02_poll(unsigned long pa, int ms)
+{
+	void *dc = pa ? memremap(pa, 2944UL * 1600, MEMREMAP_WB) : NULL;
+	int t, lf = -2, ld = -2;
+
+	for (t = 0; t < ms; t += 5) {
+		int f = -1, d = -1;
+
+		if (mtkfb_fbi)
+			f = a02_magfirst((void __iomem *)mtkfb_fbi->screen_base,
+					 mtkfb_fbi->fix.line_length);
+		if (dc) {
+			__flush_dcache_area(dc, 2944UL * 1600);
+			d = a02_magfirst((void __iomem *)dc, 2944);
+		}
+		if (f != lf || d != ld) {
+			pr_info("[a02] poll t=%d fb=%d dc=%d\n", t, f, d);
+			lf = f;
+			ld = d;
+		}
+		msleep(5);
+	}
+	if (dc)
+		memunmap(dc);
+	pr_info("[a02] poll end\n");
+}
+
 static int __init a02_lcm_kick(void)
 {
 	pr_info("[a02] lcm kick begin nokick=%d gray=%d\n", a02_nokick, a02_gray);
@@ -3018,6 +3168,27 @@ static int __init a02_lcm_kick(void)
 			}
 		}
 	}
+	{
+		int i;
+
+		for (i = 0; i < 2; i++) {
+			unsigned long pa = DISP_REG_GET(DISPSYS_RDMA0_BASE + 0xf00);
+			void *dc = pa ? memremap(pa, 2944UL * 1600, MEMREMAP_WB) : NULL;
+
+			pr_info("[a02] scan%d rdma pa=0x%lx\n", i, pa);
+			if (dc) {
+				__flush_dcache_area(dc, 2944UL * 1600);
+				a02_scan("dc", (void __iomem *)dc, 2944);
+				memunmap(dc);
+			}
+			if (mtkfb_fbi)
+				a02_scan("fb", (void __iomem *)mtkfb_fbi->screen_base,
+					 mtkfb_fbi->fix.line_length);
+			if (!i)
+				msleep(3000);
+		}
+	}
+	kthread_run(a02_watch, NULL, "a02watch");
 	pr_info("[a02] lcm kick end\n");
 	return 0;
 }
