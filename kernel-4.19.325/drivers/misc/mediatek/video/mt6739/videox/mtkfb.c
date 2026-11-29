@@ -56,6 +56,8 @@
 #include "disp_drv_platform.h"
 #include "primary_display.h"
 #include "ddp_dump.h"
+#include "ddp_reg.h"
+#include <asm/cacheflush.h>
 #include "display_recorder.h"
 #include "fbconfig_kdebug_x.h"
 #include "mtk_ovl.h"
@@ -679,7 +681,7 @@ static int mtkfb_pan_display_impl(struct fb_var_screeninfo *var,
 	case 32:
 		input->src_fmt =
 			(var->blue.offset == 0) ?
-			DISP_FORMAT_BGRA8888 : DISP_FORMAT_RGBX8888;
+			DISP_FORMAT_RGBX8888 : DISP_FORMAT_BGRA8888;
 
 		break;
 	default:
@@ -698,13 +700,20 @@ static int mtkfb_pan_display_impl(struct fb_var_screeninfo *var,
 	session_input->config_layer_num++;
 	session_input->session_id = session_id;
 
-	if (!is_DAL_Enabled()) {
-		/* disable font layer(layer3) drawed in lk */
-		session_input->config[1].layer_id =
-			primary_display_get_option("ASSERT_LAYER");
-		session_input->config[1].next_buff_idx = -1;
-		session_input->config[1].layer_enable = 0;
-		session_input->config_layer_num++;
+	{
+		unsigned int li;
+		unsigned int al = primary_display_get_option("ASSERT_LAYER");
+
+		/* a02: matikan semua layer sisa LK selain FB_LAYER */
+		for (li = 1; li < PRIMARY_SESSION_INPUT_LAYER_COUNT &&
+		     session_input->config_layer_num < 8; li++) {
+			if (li == al && is_DAL_Enabled())
+				continue;
+			session_input->config[session_input->config_layer_num].layer_id = li;
+			session_input->config[session_input->config_layer_num].next_buff_idx = -1;
+			session_input->config[session_input->config_layer_num].layer_enable = 0;
+			session_input->config_layer_num++;
+		}
 	}
 	ret = primary_display_config_input_multiple(session_input);
 	ret = primary_display_trigger(TRUE, NULL, 0);
@@ -2906,13 +2915,34 @@ static int __init a02_gray_setup(char *str)
 	return 1;
 }
 __setup("a02_gray", a02_gray_setup);
-static int a02_pan;
+static int a02_pan = 1;
 static int __init a02_pan_setup(char *str)
 {
 	a02_pan = 1;
 	return 1;
 }
 __setup("a02_pan", a02_pan_setup);
+
+static int a02_zdc;
+static int __init a02_zdc_setup(char *str)
+{
+	if (kstrtoint(str, 10, &a02_zdc))
+		a02_zdc = 0;
+	return 1;
+}
+__setup("a02_zdc=", a02_zdc_setup);
+
+static void a02_rows(const char *tag, void __iomem *v, unsigned int pitch)
+{
+	unsigned int y;
+
+	for (y = 0; y < 1600; y += (y >= 360 && y < 440) ? 4 : (y < 600 ? 20 : 200)) {
+		void __iomem *r = v + (size_t)y * pitch;
+
+		pr_info("[a02] %s y=%u: %08x %08x %08x %08x\n", tag, y,
+			readl(r), readl(r + 720), readl(r + 1440), readl(r + 2160));
+	}
+}
 
 static int __init a02_lcm_kick(void)
 {
@@ -2944,10 +2974,49 @@ static int __init a02_lcm_kick(void)
 		memset_io(fi->screen_base, 0x80, fi->var.yres * fi->fix.line_length);
 		pr_info("[a02] gray fill done\n");
 	}
+	if (a02_zdc > 0 && a02_zdc <= 1600 && mtkfb_fbi) {
+		memset_io(mtkfb_fbi->screen_base, 0,
+			  (size_t)a02_zdc * mtkfb_fbi->fix.line_length);
+		pr_info("[a02] fb zeroed rows=%d\n", a02_zdc);
+	}
 	if (a02_pan && mtkfb_fbi) {
 		int pr = mtkfb_pan_display_impl(&mtkfb_fbi->var, mtkfb_fbi);
 
 		pr_info("[a02] pan display ret=%d\n", pr);
+	}
+	msleep(300);
+	pr_info("[a02] dump begin\n");
+	ddp_dump_analysis(DISP_MODULE_OVL0);
+	ddp_dump_reg(DISP_MODULE_OVL0);
+	ddp_dump_analysis(DISP_MODULE_RDMA0);
+	ddp_dump_reg(DISP_MODULE_RDMA0);
+	ddp_dump_analysis(DISP_MODULE_WDMA0);
+	ddp_dump_analysis(DISP_MODULE_CONFIG);
+	ddp_dump_analysis(DISP_MODULE_MUTEX);
+	pr_info("[a02] dump end\n");
+	{
+		unsigned long dpa = DISP_REG_GET(DISPSYS_RDMA0_BASE + 0xf00);
+		unsigned int dpitch = DISP_REG_GET(DISPSYS_RDMA0_BASE + 0x2c) & 0xffff;
+
+		pr_info("[a02] dc pa=0x%lx pitch=%u zdc=%d\n", dpa, dpitch, a02_zdc);
+		if (mtkfb_fbi)
+			a02_rows("fb", (void __iomem *)mtkfb_fbi->screen_base,
+				 mtkfb_fbi->fix.line_length);
+		if (dpa && dpitch >= 2880 && dpitch <= 4096) {
+			size_t len = (size_t)dpitch * 1600;
+			void *dc = memremap(dpa, len, MEMREMAP_WB);
+
+			if (dc) {
+				__flush_dcache_area(dc, len);
+				a02_rows("dc", (void __iomem *)dc, dpitch);
+				if (a02_zdc > 0 && a02_zdc <= 1600) {
+					memset(dc, 0, (size_t)dpitch * a02_zdc);
+					__flush_dcache_area(dc, len);
+					pr_info("[a02] dc zeroed rows=%d\n", a02_zdc);
+				}
+				memunmap(dc);
+			}
+		}
 	}
 	pr_info("[a02] lcm kick end\n");
 	return 0;
