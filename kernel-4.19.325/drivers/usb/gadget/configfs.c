@@ -9,6 +9,8 @@
 #include "configfs.h"
 #include "u_f.h"
 #include "u_os_desc.h"
+#include <linux/workqueue.h>
+#include <linux/kobject.h>
 
 int check_user_usb_string(const char *name,
 		struct usb_gadget_strings *stringtab_dev)
@@ -63,11 +65,91 @@ struct gadget_info {
 	char qw_sign[OS_STRING_QW_SIGN_LEN];
 	spinlock_t spinlock;
 	bool unbind;
+	struct work_struct a02_work;
+	bool a02_connected;
+	int a02_state;
 };
 
 static inline struct gadget_info *to_gadget_info(struct config_item *item)
 {
 	 return container_of(to_config_group(item), struct gadget_info, group);
+}
+
+/* a02_android_usb: class android_usb/android0 + uevent USB_STATE (dibutuhkan UsbDeviceManager Android) */
+static struct class *a02_android_class;
+static struct device *a02_android_dev;
+
+/* a02_mtp2: dipanggil f_mtp/f_audio_source (kernel Android) */
+struct device *create_function_device(char *name)
+{
+	static int a02_fidx = 1;
+	if (IS_ERR_OR_NULL(a02_android_class))
+		return ERR_PTR(-ENODEV);
+	return device_create(a02_android_class, a02_android_dev,
+			     MKDEV(0, a02_fidx++), NULL, "%s", name);
+}
+EXPORT_SYMBOL_GPL(create_function_device);
+
+static void a02_android_usb_work(struct work_struct *w)
+{
+	struct gadget_info *gi = container_of(w, struct gadget_info, a02_work);
+	struct usb_composite_dev *cdev = &gi->cdev;
+	char *ev_disc[2] = { "USB_STATE=DISCONNECTED", NULL };
+	char *ev_conn[2] = { "USB_STATE=CONNECTED", NULL };
+	char *ev_cfg[2]  = { "USB_STATE=CONFIGURED", NULL };
+	char **ev;
+	unsigned long flags;
+	int st;
+
+	if (!a02_android_dev)
+		return;
+	spin_lock_irqsave(&cdev->lock, flags);
+	if (!gi->a02_connected)
+		st = 0;
+	else if (cdev->config)
+		st = 2;
+	else
+		st = 1;
+	spin_unlock_irqrestore(&cdev->lock, flags);
+	if (st == gi->a02_state)
+		return;
+	gi->a02_state = st;
+	ev = (st == 2) ? ev_cfg : (st == 1) ? ev_conn : ev_disc;
+	kobject_uevent_env(&a02_android_dev->kobj, KOBJ_CHANGE, ev);
+}
+
+static ssize_t a02_state_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct gadget_info *gi = dev_get_drvdata(dev);
+	const char *t = "DISCONNECTED";
+
+	if (gi) {
+		if (gi->a02_state == 2)
+			t = "CONFIGURED";
+		else if (gi->a02_state == 1)
+			t = "CONNECTED";
+	}
+	return sprintf(buf, "%s\n", t);
+}
+static DEVICE_ATTR(state, 0444, a02_state_show, NULL);
+
+static void a02_android_usb_attach(struct gadget_info *gi)
+{
+	if (IS_ERR_OR_NULL(a02_android_class))
+		return;
+	if (!a02_android_dev) {
+		a02_android_dev = device_create(a02_android_class, NULL,
+				MKDEV(0, 0), NULL, "android0");
+		if (IS_ERR(a02_android_dev)) {
+			a02_android_dev = NULL;
+			return;
+		}
+		if (device_create_file(a02_android_dev, &dev_attr_state))
+			pr_err("a02: android0 state attr gagal\n");
+	}
+	dev_set_drvdata(a02_android_dev, gi);
+	pr_info("a02: android_usb/android0 dibuat\n");
 }
 
 struct config_usb_cfg {
@@ -287,7 +369,8 @@ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
 
 	mutex_lock(&gi->lock);
 
-	if (!strlen(name)) {
+	/* a02_udc3: init Android nulis "none" buat unbind (4.19 upstream cuma terima kosong) */
+	if (!strlen(name) || !strcmp(name, "none")) {
 		ret = unregister_gadget(gi);
 		if (ret)
 			goto err;
@@ -1442,6 +1525,8 @@ static int configfs_composite_setup(struct usb_gadget *gadget,
 	}
 
 	ret = composite_setup(gadget, ctrl);
+	gi->a02_connected = true;
+	schedule_work(&gi->a02_work);
 	spin_unlock_irqrestore(&gi->spinlock, flags);
 	return ret;
 }
@@ -1465,6 +1550,8 @@ static void configfs_composite_disconnect(struct usb_gadget *gadget)
 	}
 
 	composite_disconnect(gadget);
+	gi->a02_connected = false;
+	schedule_work(&gi->a02_work);
 	spin_unlock_irqrestore(&gi->spinlock, flags);
 }
 
@@ -1583,6 +1670,9 @@ static struct config_group *gadgets_make(
 	if (!gi->composite.gadget_driver.function)
 		goto err;
 
+	INIT_WORK(&gi->a02_work, a02_android_usb_work);
+	a02_android_usb_attach(gi);
+
 	return &gi->group;
 err:
 	kfree(gi);
@@ -1591,6 +1681,11 @@ err:
 
 static void gadgets_drop(struct config_group *group, struct config_item *item)
 {
+	struct gadget_info *gi = to_gadget_info(item);
+
+	cancel_work_sync(&gi->a02_work);
+	if (a02_android_dev && dev_get_drvdata(a02_android_dev) == gi)
+		dev_set_drvdata(a02_android_dev, NULL);
 	config_item_put(item);
 }
 
@@ -1629,6 +1724,10 @@ static int __init gadget_cfs_init(void)
 	int ret;
 
 	config_group_init(&gadget_subsys.su_group);
+
+	a02_android_class = class_create(THIS_MODULE, "android_usb");
+	if (IS_ERR(a02_android_class))
+		a02_android_class = NULL;
 
 	ret = configfs_register_subsystem(&gadget_subsys);
 	return ret;

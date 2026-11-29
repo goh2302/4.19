@@ -1074,6 +1074,11 @@ static int musb_gadget_enable(struct usb_ep *ep,
 	schedule_delayed_work(&musb->irq_work, 0);
 
 fail:
+	if (status)
+		printk(KERN_ERR "a02_dbg2: musb enable GAGAL %s st=%d addr=0x%02x maxp=%u is_in=%d shared=%d txmax=%u rxmax=%u\n",
+			ep->name, status, desc->bEndpointAddress, (unsigned)usb_endpoint_maxp(desc),
+			musb_ep->is_in, hw_ep->is_shared_fifo,
+			(unsigned)hw_ep->max_packet_sz_tx, (unsigned)hw_ep->max_packet_sz_rx);
 	spin_unlock_irqrestore(&musb->lock, flags);
 	return status;
 }

@@ -1930,6 +1930,7 @@ static int ffs_func_eps_enable(struct ffs_function *func)
 		}
 
 		ret = usb_ep_enable(ep->ep);
+		printk(KERN_ERR "a02_dbg2: ffs ep %s addr=0x%02x enable -> %d\n", ep->ep->name, ep->ep->address, ret);
 		if (likely(!ret)) {
 			epfile->ep = ep;
 			epfile->in = usb_endpoint_dir_in(ep->ep->desc);
@@ -3213,6 +3214,8 @@ static int ffs_func_set_alt(struct usb_function *f,
 	struct ffs_function *func = ffs_func_from_usb(f);
 	struct ffs_data *ffs = func->ffs;
 	int ret = 0, intf;
+
+	pr_info("a02_dbg1: ffs set_alt intf=%u alt=%u state=%d func=%pK\n", interface, alt, (int)ffs->state, ffs->func);
 
 	if (alt != (unsigned)-1) {
 		intf = ffs_func_revmap_intf(func, interface);

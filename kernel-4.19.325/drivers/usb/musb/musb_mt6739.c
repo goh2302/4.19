@@ -203,10 +203,11 @@ static struct musb_fifo_cfg mtk_fifo_cfg[] = {
 	MUSB_EP_FIFO_SINGLE(3, FIFO_RX, 512),
 	MUSB_EP_FIFO_SINGLE(4, FIFO_TX, 512),
 	MUSB_EP_FIFO_SINGLE(4, FIFO_RX, 512),
-	MUSB_EP_FIFO_SINGLE(5, FIFO_TX, 64),
-	MUSB_EP_FIFO_SINGLE(5, FIFO_RX, 64),
-	MUSB_EP_FIFO_SINGLE(6, FIFO_TX, 64),
-	MUSB_EP_FIFO_SINGLE(6, FIFO_RX, 64),
+	/* a02_dbg2: ep5/6 dulu 64B -> ep adb (FS desc 64B) nyangkut di ep kecil, enable HS 512B gagal -22. Total FIFO 7232 < 8192 */
+	MUSB_EP_FIFO_SINGLE(5, FIFO_TX, 512),
+	MUSB_EP_FIFO_SINGLE(5, FIFO_RX, 512),
+	MUSB_EP_FIFO_SINGLE(6, FIFO_TX, 512),
+	MUSB_EP_FIFO_SINGLE(6, FIFO_RX, 512),
 };
 
 static const struct musb_hdrc_config mtk_musb_config = {

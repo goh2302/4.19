@@ -810,6 +810,13 @@ static int set_config(struct usb_composite_dev *cdev,
 	unsigned		power = gadget_is_otg(gadget) ? 8 : 100;
 	int			tmp;
 
+	/* a02_dbg1: ignore duplicate SET_CONFIGURATION (seperti 4.14) */
+	pr_info("a02_dbg1: set_config %u cdev->config=%pK\n", number, cdev->config);
+	if (cdev->config && number && cdev->config->bConfigurationValue == number) {
+		pr_info("a02_dbg1: set_config %u duplicate, ignored\n", number);
+		return 0;
+	}
+
 	if (number) {
 		list_for_each_entry(c, &cdev->configs, list) {
 			if (c->bConfigurationValue == number) {
@@ -875,6 +882,7 @@ static int set_config(struct usb_composite_dev *cdev,
 		if (result < 0) {
 			DBG(cdev, "interface %d (%s/%p) alt 0 --> %d\n",
 					tmp, f->name, f, result);
+			pr_info("a02_dbg1: set_alt GAGAL intf %d (%s) -> %d\n", tmp, f->name, result);
 
 			reset_config(cdev);
 			goto done;
